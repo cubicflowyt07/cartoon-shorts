@@ -1,0 +1,72 @@
+name: render-short
+on:
+  push:
+    paths: ["render.json"]
+  workflow_dispatch:
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+      slug: ${{ steps.m.outputs.slug }}
+      title: ${{ steps.m.outputs.title }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: m
+        run: python3 cloud/plan.py
+  render:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build render project
+        run: bash cloud/build.sh "${{ needs.plan.outputs.slug }}" build
+      - name: Render frames ${{ matrix.a }}-${{ matrix.b }}
+        working-directory: build
+        run: node render.mjs frames "${{ matrix.a }}-${{ matrix.b }}"
+      - name: Encode chunk
+        run: |
+          mkdir -p chunks
+          N=$(( ${{ matrix.b }} - ${{ matrix.a }} + 1 ))
+          ffmpeg -v error -framerate 30 -start_number ${{ matrix.a }} -i build/frames/f%04d.jpg -frames:v $N -c:v libx264 -preset slow -crf 15 -pix_fmt yuv420p -g 30 chunks/chunk_$(printf %03d ${{ matrix.idx }}).mp4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chunk-${{ matrix.idx }}
+          path: chunks/*.mp4
+          retention-days: 3
+  assemble:
+    needs: [plan, render]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      SLUG: ${{ needs.plan.outputs.slug }}
+      TITLE: ${{ needs.plan.outputs.title }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: chunk-*
+          merge-multiple: true
+          path: chunks
+      - name: Join chunks (no re-encode)
+        run: |
+          for f in $(ls chunks/chunk_*.mp4 | sort); do echo "file '$PWD/$f'" >> list.txt; done
+          ffmpeg -v error -f concat -safe 0 -i list.txt -c copy silent.mp4
+          ffprobe -v error -show_entries format=duration -of compact silent.mp4
+      - name: Mux audio when shorts/<slug>/mix_raw.wav exists
+        run: |
+          mkdir -p out && cp silent.mp4 "out/$SLUG-silent.mp4"
+          if [ -f "shorts/$SLUG/mix_raw.wav" ]; then bash cloud/assemble.sh silent.mp4 "shorts/$SLUG/mix_raw.wav" "out/$SLUG.mp4"; fi
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$SLUG-run${{ github.run_number }}" out/*.mp4 --title "$TITLE" --notes "Rendered on GitHub Actions"
