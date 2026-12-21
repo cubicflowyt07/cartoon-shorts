@@ -1,11 +1,8 @@
 name: render-short
 on:
   push:
-    paths: ["cartoon-shorts-repo/cartoon-shorts/render.json"]
+    paths: ["render.json"]
   workflow_dispatch:
-defaults:
-  run:
-    working-directory: cartoon-shorts-repo/cartoon-shorts
 jobs:
   plan:
     runs-on: ubuntu-latest
@@ -27,13 +24,15 @@ jobs:
       matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v4
+      - name: Install ffmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - name: Build render project
         run: bash cloud/build.sh "${{ needs.plan.outputs.slug }}" build
       - name: Render frames ${{ matrix.a }}-${{ matrix.b }}
-        working-directory: cartoon-shorts-repo/cartoon-shorts/build
+        working-directory: build
         run: node render.mjs frames "${{ matrix.a }}-${{ matrix.b }}"
       - name: Encode chunk
         run: |
@@ -43,7 +42,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: chunk-${{ matrix.idx }}
-          path: cartoon-shorts-repo/cartoon-shorts/chunks/*.mp4
+          path: chunks/*.mp4
           retention-days: 3
   assemble:
     needs: [plan, render]
@@ -55,11 +54,13 @@ jobs:
       TITLE: ${{ needs.plan.outputs.title }}
     steps:
       - uses: actions/checkout@v4
+      - name: Install ffmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
       - uses: actions/download-artifact@v4
         with:
           pattern: chunk-*
           merge-multiple: true
-          path: cartoon-shorts-repo/cartoon-shorts/chunks
+          path: chunks
       - name: Join chunks (no re-encode)
         run: |
           for f in $(ls chunks/chunk_*.mp4 | sort); do echo "file '$PWD/$f'" >> list.txt; done
